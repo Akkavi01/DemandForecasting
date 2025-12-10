@@ -28,7 +28,7 @@ except Exception:
         HAVE_PROPHET = False
 
 st.set_page_config(page_title="Forecasting (Prophet & SARIMAX)", layout="wide")
-st.title("📈 Demand Forecasting")
+st.title("📈 Price Forecasting")
 # st.caption("Upload your time series, split into train/test, compare models, and download forecasts.")
 
 # -------------------------------
@@ -140,73 +140,59 @@ with col2:
 # -------------------------------
 # Fit & forecast helpers
 # -------------------------------
-def fit_predict_prophet(train_df: pd.DataFrame,
-                        test_df: pd.DataFrame,
-                        extra_h: int,
-                        seasonality_mode: str,
-                        cps: float,
-                        freq: str,
-                        exog_cols) -> pd.DataFrame:
-    dfr = train_df.rename(columns={y_col: "y"}).copy()
-    dfr["ds"] = dfr.index
-    model = Prophet(
-        yearly_seasonality=True,
-        weekly_seasonality=False,
-        daily_seasonality=False,
-        seasonality_mode=seasonality_mode,
-        changepoint_prior_scale=cps,
-    )
-    for reg in exog_cols:
-        model.add_regressor(reg)
-
-    model.fit(dfr[["ds", "y"] + exog_cols])
-
-    periods = len(test_df) + int(extra_h)
-    future = model.make_future_dataframe(periods=periods, freq=freq, include_history=False)
-    # Carry forward last known train values for regressors
-    for reg in exog_cols:
-        future[reg] = float(dfr[reg].iloc[-1])
-
-    fc = model.predict(future)
-    out = fc[["ds", "yhat"]].rename(columns={"ds": "date", "yhat": "forecast"})
-    out.set_index("date", inplace=True)
-    return out
-
 def fit_predict_sarimax(train_df: pd.DataFrame,
                         test_df: pd.DataFrame,
                         extra_h: int,
                         order, seas_order,
                         freq: str,
                         exog_cols) -> pd.DataFrame:
+    """
+    Fit SARIMAX on train and forecast len(test)+extra_h steps.
+    Robust exog handling without manual index tweaking.
+    """
     y_train = train_df[y_col]
+    y_test = test_df[y_col]
+
+    # Build exog blocks
     exog_train = train_df[exog_cols] if exog_cols else None
     exog_test = test_df[exog_cols] if exog_cols else None
 
-    model = SARIMAX(y_train, order=order, seasonal_order=seas_order, exog=exog_train,
-                    enforce_stationarity=False, enforce_invertibility=False)
+    model = SARIMAX(
+        y_train,
+        order=order,
+        seasonal_order=seas_order,
+        exog=exog_train,
+        enforce_stationarity=False,
+        enforce_invertibility=False,
+    )
     fit = model.fit(disp=False)
 
-    steps = len(test_df) + int(extra_h)
+    steps = len(y_test) + int(extra_h)
 
-    # Build exog for forecast steps: test exog + carry-forward last row for future_h
+    # Build exog for forecast steps (test + future), repeating last known row
     exog_steps = None
     if exog_cols:
-        fut = pd.DataFrame(index=pd.RangeIndex(0))
-        if extra_h > 0:
-            last_vals = exog_test.iloc[-1:] if exog_test is not None and len(exog_test) > 0 else exog_train.iloc[-1:]
-            fut = pd.concat([last_vals] * int(extra_h), ignore_index=True)
-            fut.index = pd.RangeIndex(len(exog_test) if exog_test is not None else 0,
-                                      len(exog_test) if exog_test is not None else 0 + int(extra_h))
-        if exog_test is not None:
+        if exog_test is not None and len(exog_test) > 0:
+            last_vals = exog_test.iloc[-1:][exog_cols]
+        elif exog_train is not None and len(exog_train) > 0:
+            last_vals = exog_train.iloc[-1:][exog_cols]
+        else:
+            last_vals = pd.DataFrame([[0] * len(exog_cols)], columns=exog_cols)
+
+        fut = (
+            pd.DataFrame(np.repeat(last_vals.values, max(int(extra_h), 0), axis=0), columns=exog_cols)
+            if extra_h > 0 else pd.DataFrame(columns=exog_cols)
+        )
+
+        if exog_test is not None and len(exog_test) > 0:
             exog_steps = pd.concat([exog_test.reset_index(drop=True), fut], ignore_index=True)
         else:
-            exog_steps = fut if extra_h > 0 else None
-        if exog_steps is not None:
-            exog_steps.columns = exog_cols
+            exog_steps = fut if steps > 0 else None
 
     pred = fit.forecast(steps=steps, exog=exog_steps)
     pred.index = pd.date_range(y_train.index[-1], periods=steps + 1, freq=freq)[1:]
     return pd.DataFrame({"forecast": pred})
+
 
 # -------------------------------
 # Train & Forecast
@@ -279,5 +265,4 @@ csv_bytes = out.reset_index().to_csv(index=False).encode()
 st.download_button("⬇️ Download forecast CSV", data=csv_bytes, file_name="forecast_output.csv", mime="text/csv")
 
 st.divider()
-
 
