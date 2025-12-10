@@ -193,7 +193,63 @@ def fit_predict_sarimax(train_df: pd.DataFrame,
     pred.index = pd.date_range(y_train.index[-1], periods=steps + 1, freq=freq)[1:]
     return pd.DataFrame({"forecast": pred})
 
+# --- Helper: Prophet fit + forecast ---
+def fit_predict_prophet(train_df: pd.DataFrame,
+                        test_df: pd.DataFrame,
+                        extra_h: int,
+                        seasonality_mode: str,
+                        cps: float,
+                        freq: str,
+                        exog_cols) -> pd.DataFrame:
+    """
+    Train Prophet on train_df and forecast len(test_df)+extra_h periods.
+    train_df/test_df are indexed by datetime and contain y_col plus optional exog_cols.
+    Returns DataFrame with index (future dates) and column 'forecast'.
+    """
+    # Safety: prophet import / availability
+    try:
+        from prophet import Prophet  # modern package
+    except Exception:
+        try:
+            from fbprophet import Prophet  # legacy fallback
+        except Exception as e:
+            raise RuntimeError("Prophet is not installed. Install 'prophet' or 'fbprophet'.") from e
 
+    # Prepare training frame for Prophet
+    dfr = train_df.rename(columns={y_col: "y"}).copy()
+    dfr["ds"] = dfr.index
+    cols = ["ds", "y"] + [c for c in exog_cols if c in dfr.columns]
+    dfr = dfr[cols]
+
+    # Build model
+    m = Prophet(
+        yearly_seasonality=True,
+        weekly_seasonality=False,
+        daily_seasonality=False,
+        seasonality_mode=seasonality_mode,
+        changepoint_prior_scale=cps,
+    )
+    for reg in exog_cols:
+        if reg in dfr.columns:
+            m.add_regressor(reg)
+
+    # Fit
+    m.fit(dfr)
+
+    # Future periods = test length + extra horizon
+    periods = len(test_df) + int(extra_h)
+    future = m.make_future_dataframe(periods=periods, freq=freq, include_history=False)
+
+    # Carry-forward last known exogenous values (simple baseline)
+    for reg in exog_cols:
+        if reg in dfr.columns:
+            future[reg] = float(dfr[reg].iloc[-1])
+
+    # Predict
+    fc = m.predict(future)
+    out = fc[["ds", "yhat"]].rename(columns={"ds": "date", "yhat": "forecast"})
+    out.set_index("date", inplace=True)
+    return out
 # -------------------------------
 # Train & Forecast
 # -------------------------------
@@ -265,4 +321,5 @@ csv_bytes = out.reset_index().to_csv(index=False).encode()
 st.download_button("⬇️ Download forecast CSV", data=csv_bytes, file_name="forecast_output.csv", mime="text/csv")
 
 st.divider()
+
 
