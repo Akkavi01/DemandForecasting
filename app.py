@@ -28,7 +28,7 @@ except Exception:
         HAVE_PROPHET = False
 
 st.set_page_config(page_title="Forecasting (Prophet & SARIMAX)", layout="wide")
-st.title("📈 Price Forecasting")
+st.title("📈 Demand Forecasting")
 # st.caption("Upload your time series, split into train/test, compare models, and download forecasts.")
 
 # -------------------------------
@@ -279,4 +279,5 @@ csv_bytes = out.reset_index().to_csv(index=False).encode()
 st.download_button("⬇️ Download forecast CSV", data=csv_bytes, file_name="forecast_output.csv", mime="text/csv")
 
 st.divider()
+
 
